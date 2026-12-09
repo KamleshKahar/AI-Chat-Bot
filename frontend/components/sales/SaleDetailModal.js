@@ -190,7 +190,7 @@ export function SaleDetailModal({ sale, onClose, onViewInvoice }) {
         <Button variant="outline" onClick={onClose}>
           Close
         </Button>
-        {invoice && (
+        {sale.invoiceNumber && (
           <Button variant="primary" onClick={onViewInvoice}>
             View Invoice
           </Button>

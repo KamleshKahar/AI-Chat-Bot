@@ -12,10 +12,21 @@ import { PageHeader } from '@/components/ui/PageHeader';
 import { Card, StatCard } from '@/components/ui/Card';
 import { DataTable } from '@/components/ui/DataTable';
 import { SearchInput, FilterChip } from '@/components/ui/SearchInput';
-import { EmptyState } from '@/components/ui/StateFeedback';
+import { EmptyState, ErrorState } from '@/components/ui/StateFeedback';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { CustomerFormModal } from '@/components/customers/CustomerFormModal';
 import { CustomerDetailModal } from '@/components/customers/CustomerDetailModal';
+
+/**
+ * Column accessor → the `sort` value `customerListQuerySchema` accepts
+ * (`name | value | outstanding | orders | recent`).
+ */
+const CUSTOMER_SORT = {
+  name: 'name',
+  totalPurchases: 'value',
+  outstandingBalance: 'outstanding',
+  ordersCount: 'orders',
+};
 
 const PER_PAGE = 10;
 
@@ -41,7 +52,13 @@ function CustomersPageInner() {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('active');
   const [balanceFilter, setBalanceFilter] = useState('all');
-  const [sortBy, setSortBy] = useState('name');
+  /*
+   * `sortKey` is the column accessor; CUSTOMER_SORT translates it into the
+   * enum the customers endpoint accepts (`name | value | outstanding | orders |
+   * recent`). Headers without an entry are marked `sortable: false`.
+   */
+  const [sortKey, setSortKey] = useState('name');
+  const [sortOrder, setSortOrder] = useState('asc');
   const [page, setPage] = useState(1);
 
   const debouncedSearch = useDebouncedValue(search, 300);
@@ -51,15 +68,21 @@ function CustomersPageInner() {
       search: debouncedSearch.trim() || undefined,
       status: statusFilter === 'all' ? undefined : statusFilter,
       balance: balanceFilter === 'all' ? undefined : balanceFilter,
-      sort: sortBy,
-      order: sortBy === 'name' ? 'asc' : 'desc',
+      sort: CUSTOMER_SORT[sortKey] ?? 'name',
+      order: sortOrder,
       page,
       limit: PER_PAGE,
     }),
-    [debouncedSearch, statusFilter, balanceFilter, sortBy, page]
+    [debouncedSearch, statusFilter, balanceFilter, sortKey, sortOrder, page]
   );
 
-  const { rows: customers, meta, isLoading } = useServerList({
+  const {
+    rows: customers,
+    meta,
+    isLoading,
+    error,
+    refresh,
+  } = useServerList({
     path: '/customers',
     query,
     refreshKey: revision,
@@ -186,6 +209,8 @@ function CustomersPageInner() {
     {
       key: 'phone',
       header: 'Contact',
+      // No `phone` ordering in the customers sort enum.
+      sortable: false,
       render: (row) => (
         <div className="min-w-0">
           <p className="text-sm text-slate-700">{row.phone}</p>
@@ -194,19 +219,21 @@ function CustomersPageInner() {
       ),
     },
     {
-      key: 'totalPurchases',
+      key: 'ordersCount',
       header: 'Orders',
-      accessor: 'totalPurchases',
+      accessor: 'ordersCount',
       render: (row) => (
-        <span className="text-sm text-slate-700">{formatNumber(row.totalPurchases ?? 0)}</span>
+        <span className="text-sm text-slate-700">{formatNumber(row.ordersCount ?? 0)}</span>
       ),
     },
     {
-      key: 'totalSpent',
+      key: 'totalPurchases',
       header: 'Lifetime Value',
-      accessor: 'totalSpent',
+      accessor: 'totalPurchases',
       render: (row) => (
-        <span className="font-semibold text-slate-900">{formatCurrency(row.totalSpent)}</span>
+        <span className="font-semibold text-slate-900">
+          {formatCurrency(row.totalPurchases)}
+        </span>
       ),
     },
     {
@@ -226,6 +253,7 @@ function CustomersPageInner() {
     {
       key: 'status',
       header: 'Status',
+      sortable: false,
       render: (row) => (
         <span
           className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
@@ -325,7 +353,7 @@ function CustomersPageInner() {
         <StatCard
           label="Lifetime Value (this page)"
           value={formatCurrency(
-            customers.reduce((acc, c) => acc + Number(c.totalSpent || 0), 0)
+            customers.reduce((acc, c) => acc + Number(c.totalPurchases || 0), 0)
           )}
           icon={Users}
           tone="emerald"
@@ -389,20 +417,29 @@ function CustomersPageInner() {
         perPage={PER_PAGE}
         total={meta.total}
         onPageChange={setPage}
-        sortKey={sortBy}
-        sortOrder={sortBy === 'name' ? 'asc' : 'desc'}
-        onSortChange={(key) => {
+        sortKey={sortKey}
+        sortOrder={sortOrder}
+        onSortChange={(key, order) => {
           setPage(1);
-          setSortBy(key);
+          setSortKey(key);
+          setSortOrder(order);
         }}
         emptyState={
-          <EmptyState
-            icon={Users}
-            title="No customers found"
-            description="No customers match your current search or filter criteria."
-            actionLabel="Clear filters"
-            onAction={clearFilters}
-          />
+          error ? (
+            <ErrorState
+              title="Could not load customers"
+              description={error.message}
+              onRetry={refresh}
+            />
+          ) : (
+            <EmptyState
+              icon={Users}
+              title="No customers found"
+              description="No customers match your current search or filter criteria."
+              actionLabel="Clear filters"
+              onAction={clearFilters}
+            />
+          )
         }
       />
 
@@ -417,7 +454,13 @@ function CustomersPageInner() {
         initialData={editingCustomer}
       />
 
-      {customerDetail?.customer && (
+      {/*
+        The `viewingId` gate matters: `useServerResource` keeps its last payload
+        once the fetch is disabled, so gating on `customerDetail` alone left this
+        modal mounted forever after `setViewingId(null)` — the X, the Close button
+        and the backdrop all appeared dead.
+      */}
+      {viewingId && customerDetail?.customer && (
         <CustomerDetailModal
           customer={customerDetail.customer}
           purchases={customerDetail.purchases ?? []}

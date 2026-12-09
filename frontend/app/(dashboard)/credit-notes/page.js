@@ -12,11 +12,17 @@ import { PageHeader } from '@/components/ui/PageHeader';
 import { Card, StatCard } from '@/components/ui/Card';
 import { DataTable } from '@/components/ui/DataTable';
 import { SearchInput, FilterChip } from '@/components/ui/SearchInput';
-import { EmptyState } from '@/components/ui/StateFeedback';
+import { EmptyState, ErrorState } from '@/components/ui/StateFeedback';
 import { Modal } from '@/components/ui/Modal';
 import { PrintableCreditNote } from '@/components/credit-notes/PrintableCreditNote';
 
 const PER_PAGE = 10;
+
+/** Column accessor → the `sort` value `creditNoteListQuerySchema` accepts. */
+const CN_SORT = {
+  id: 'date',
+  grandTotal: 'amount',
+};
 
 /**
  * Credit notes register.
@@ -30,7 +36,13 @@ export default function CreditNotesPage() {
   const { error: errorToast, success } = useToast();
 
   const [search, setSearch] = useState('');
-  const [sortBy, setSortBy] = useState('date');
+  /*
+   * The table toggles *column accessors*; the API only accepts
+   * `date | amount`. CN_SORT bridges the two, and columns missing from it are
+   * marked `sortable: false` so they never emit a key that 422s.
+   */
+  const [sortKey, setSortKey] = useState('id');
+  const [sortOrder, setSortOrder] = useState('desc');
   const [page, setPage] = useState(1);
   const [previewNote, setPreviewNote] = useState(null);
 
@@ -39,15 +51,21 @@ export default function CreditNotesPage() {
   const query = useMemo(
     () => ({
       search: debouncedSearch.trim() || undefined,
-      sort: sortBy,
-      order: 'desc',
+      sort: CN_SORT[sortKey] ?? 'date',
+      order: sortOrder,
       page,
       limit: PER_PAGE,
     }),
-    [debouncedSearch, sortBy, page]
+    [debouncedSearch, sortKey, sortOrder, page]
   );
 
-  const { rows: notes, meta, isLoading } = useServerList({
+  const {
+    rows: notes,
+    meta,
+    isLoading,
+    error,
+    refresh,
+  } = useServerList({
     path: '/credit-notes',
     query,
     refreshKey: revision,
@@ -107,6 +125,8 @@ export default function CreditNotesPage() {
       key: 'invoiceId',
       header: 'Against Invoice',
       accessor: 'invoiceId',
+      // `creditNoteListQuerySchema` only orders by `date` and `amount`.
+      sortable: false,
       render: (row) => (
         <Link
           href={`/invoices/${row.invoiceId}`}
@@ -133,6 +153,7 @@ export default function CreditNotesPage() {
       key: 'taxAmount',
       header: 'GST Reversed',
       accessor: 'taxAmount',
+      sortable: false,
       render: (row) => (
         <span className="text-slate-600 whitespace-nowrap">
           {formatCurrency(row.taxAmount)}
@@ -252,10 +273,24 @@ export default function CreditNotesPage() {
           />
 
           <div className="flex flex-wrap items-center gap-2">
-            <FilterChip active={sortBy === 'date'} onClick={() => { setPage(1); setSortBy('date'); }}>
+            <FilterChip
+              active={sortKey === 'id'}
+              onClick={() => {
+                setPage(1);
+                setSortKey('id');
+                setSortOrder('desc');
+              }}
+            >
               Newest first
             </FilterChip>
-            <FilterChip active={sortBy === 'amount'} onClick={() => { setPage(1); setSortBy('amount'); }}>
+            <FilterChip
+              active={sortKey === 'grandTotal'}
+              onClick={() => {
+                setPage(1);
+                setSortKey('grandTotal');
+                setSortOrder('desc');
+              }}
+            >
               By amount
             </FilterChip>
           </div>
@@ -271,23 +306,32 @@ export default function CreditNotesPage() {
         perPage={PER_PAGE}
         total={meta.total}
         onPageChange={setPage}
-        sortKey={sortBy}
-        sortOrder="desc"
-        onSortChange={(key) => {
+        sortKey={sortKey}
+        sortOrder={sortOrder}
+        onSortChange={(key, order) => {
           setPage(1);
-          setSortBy(key);
+          setSortKey(key);
+          setSortOrder(order);
         }}
         emptyState={
-          <EmptyState
-            icon={RotateCcw}
-            title="No credit notes found"
-            description="Credit notes are issued from an invoice when goods are returned."
-            actionLabel={search ? 'Clear filters' : undefined}
-            onAction={() => {
-              setSearch('');
-              setPage(1);
-            }}
-          />
+          error ? (
+            <ErrorState
+              title="Could not load credit notes"
+              description={error.message}
+              onRetry={refresh}
+            />
+          ) : (
+            <EmptyState
+              icon={RotateCcw}
+              title="No credit notes found"
+              description="Credit notes are issued from an invoice when goods are returned."
+              actionLabel={search ? 'Clear filters' : undefined}
+              onAction={() => {
+                setSearch('');
+                setPage(1);
+              }}
+            />
+          )
         }
       />
 

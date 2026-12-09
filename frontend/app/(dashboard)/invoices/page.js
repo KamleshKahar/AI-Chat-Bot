@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { Suspense, useState, useMemo } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import {
   FileText,
   IndianRupee,
@@ -21,7 +22,7 @@ import { PageHeader } from '@/components/ui/PageHeader';
 import { Card, StatCard } from '@/components/ui/Card';
 import { DataTable } from '@/components/ui/DataTable';
 import { SearchInput, FilterChip } from '@/components/ui/SearchInput';
-import { EmptyState } from '@/components/ui/StateFeedback';
+import { EmptyState, ErrorState } from '@/components/ui/StateFeedback';
 import { StatusBadge } from '@/components/ui/Badge';
 import { RecordPaymentModal } from '@/components/invoices/RecordPaymentModal';
 import { PrintableInvoice } from '@/components/invoices/PrintableInvoice';
@@ -29,14 +30,47 @@ import { Modal } from '@/components/ui/Modal';
 
 const PER_PAGE = 10;
 
+/** Column accessor → the `sort` value `invoiceListQuerySchema` accepts. */
+const INVOICE_SORT = {
+  id: 'date',
+  grandTotal: 'amount',
+  balanceDue: 'balance',
+};
+
+const STATUS_OPTIONS = ['all', 'Paid', 'Partial', 'Pending', 'Overdue'];
+
+/**
+ * Next 16 requires any route that calls `useSearchParams()` to be wrapped in a
+ * `<Suspense>` boundary, or `next build` fails with
+ * `missing-suspense-with-csr-bailout`. The inner component holds all the logic;
+ * this shell exists purely to satisfy that rule.
+ */
 export default function InvoicesPage() {
+  return (
+    <Suspense fallback={null}>
+      <InvoicesPageInner />
+    </Suspense>
+  );
+}
+
+function InvoicesPageInner() {
   const { updateInvoicePayment, revision } = useData();
   const { error: errorToast } = useToast();
+  const searchParams = useSearchParams();
 
   // --- Server query state --------------------------------------------------
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
-  const [sortBy, setSortBy] = useState('date');
+  /*
+   * Dashboard tiles deep-link here as `/invoices?status=Paid` (and the same for
+   * Partial/Pending/Overdue). The query string used to be ignored entirely, so
+   * every one of those links landed on the unfiltered "All" list.
+   */
+  const [statusFilter, setStatusFilter] = useState(() => {
+    const fromUrl = searchParams.get('status');
+    return STATUS_OPTIONS.includes(fromUrl) ? fromUrl : 'all';
+  });
+  const [sortKey, setSortKey] = useState('id');
+  const [sortOrder, setSortOrder] = useState('desc');
   const [page, setPage] = useState(1);
   const [payingInvoice, setPayingInvoice] = useState(null);
   const [previewInvoice, setPreviewInvoice] = useState(null);
@@ -47,15 +81,22 @@ export default function InvoicesPage() {
     () => ({
       search: debouncedSearch.trim() || undefined,
       paymentStatus: statusFilter === 'all' ? undefined : statusFilter,
-      sort: sortBy,
-      order: 'desc',
+      sort: INVOICE_SORT[sortKey] ?? 'date',
+      order: sortOrder,
       page,
       limit: PER_PAGE,
     }),
-    [debouncedSearch, statusFilter, sortBy, page]
+    [debouncedSearch, statusFilter, sortKey, sortOrder, page]
   );
 
-  const { rows: invoices, meta, counts, isLoading } = useServerList({
+  const {
+    rows: invoices,
+    meta,
+    counts,
+    isLoading,
+    error,
+    refresh,
+  } = useServerList({
     path: '/invoices',
     query,
     refreshKey: revision,
@@ -151,6 +192,8 @@ export default function InvoicesPage() {
       key: 'paidAmount',
       header: 'Paid',
       accessor: 'paidAmount',
+      // No `paid` ordering in `invoiceListQuerySchema`'s sort enum.
+      sortable: false,
       render: (row) => (
         <span className="text-slate-600 whitespace-nowrap">{formatCurrency(row.paidAmount)}</span>
       ),
@@ -172,6 +215,8 @@ export default function InvoicesPage() {
       key: 'paymentStatus',
       header: 'Status',
       accessor: 'paymentStatus',
+      // Ordering by derived payment status is not something the API can do.
+      sortable: false,
       render: (row) => <StatusBadge status={row.paymentStatus} />,
     },
     {
@@ -302,24 +347,33 @@ export default function InvoicesPage() {
         perPage={PER_PAGE}
         total={meta.total}
         onPageChange={setPage}
-        sortKey={sortBy}
-        sortOrder="desc"
-        onSortChange={(key) => {
+        sortKey={sortKey}
+        sortOrder={sortOrder}
+        onSortChange={(key, order) => {
           setPage(1);
-          setSortBy(key);
+          setSortKey(key);
+          setSortOrder(order);
         }}
         emptyState={
-          <EmptyState
-            icon={FileText}
-            title="No invoices found"
-            description="Invoices are generated automatically when you record a sale."
-            actionLabel={search ? 'Clear filters' : undefined}
-            onAction={() => {
-              setSearch('');
-              setStatusFilter('all');
-              setPage(1);
-            }}
-          />
+          error ? (
+            <ErrorState
+              title="Could not load invoices"
+              description={error.message}
+              onRetry={refresh}
+            />
+          ) : (
+            <EmptyState
+              icon={FileText}
+              title="No invoices found"
+              description="Invoices are generated automatically when you record a sale."
+              actionLabel={search || statusFilter !== 'all' ? 'Clear filters' : undefined}
+              onAction={() => {
+                setSearch('');
+                setStatusFilter('all');
+                setPage(1);
+              }}
+            />
+          )
         }
       />
 

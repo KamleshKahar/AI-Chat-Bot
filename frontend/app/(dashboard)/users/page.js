@@ -12,7 +12,7 @@ import { PageHeader } from '@/components/ui/PageHeader';
 import { Card, StatCard } from '@/components/ui/Card';
 import { DataTable } from '@/components/ui/DataTable';
 import { SearchInput, FilterChip } from '@/components/ui/SearchInput';
-import { EmptyState } from '@/components/ui/StateFeedback';
+import { EmptyState, ErrorState } from '@/components/ui/StateFeedback';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { RequirePermission } from '@/components/auth/RequirePermission';
 import { UserFormModal } from '@/components/users/UserFormModal';
@@ -59,7 +59,9 @@ function UsersPageInner() {
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
+  // Sort keys double as column accessors here: the enum and the table agree.
   const [sortBy, setSortBy] = useState('name');
+  const [sortOrder, setSortOrder] = useState('asc');
   const [page, setPage] = useState(1);
 
   const debouncedSearch = useDebouncedValue(search, 300);
@@ -70,14 +72,21 @@ function UsersPageInner() {
       role: roleFilter === 'all' ? undefined : roleFilter,
       status: statusFilter === 'all' ? undefined : statusFilter,
       sort: sortBy,
-      order: sortBy === 'recent' || sortBy === 'last_login' ? 'desc' : 'asc',
+      // `recent` is hard-coded `createdAt DESC` in SQL, so it ignores `order`.
+      order: sortBy === 'recent' ? 'desc' : sortOrder,
       page,
       limit: PER_PAGE,
     }),
-    [debouncedSearch, roleFilter, statusFilter, sortBy, page]
+    [debouncedSearch, roleFilter, statusFilter, sortBy, sortOrder, page]
   );
 
-  const { rows: users, meta, isLoading } = useServerList({
+  const {
+    rows: users,
+    meta,
+    isLoading,
+    error,
+    refresh,
+  } = useServerList({
     path: '/users',
     query,
     refreshKey: revision,
@@ -176,6 +185,7 @@ function UsersPageInner() {
     {
       key: 'status',
       header: 'Status',
+      sortable: false,
       render: (row) => (
         <span
           className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
@@ -189,7 +199,9 @@ function UsersPageInner() {
     {
       key: 'last_login',
       header: 'Last Sign-in',
-      sortable: true,
+      // `DataTable` only renders a sortable header button when the column has
+      // an accessor, so this column was a dead label until one was added.
+      accessor: 'last_login',
       render: (row) => (
         <span className="text-sm text-slate-600">
           {row.lastLoginAt ? formatDate(row.lastLoginAt) : <span className="text-slate-400">Never</span>}
@@ -201,7 +213,7 @@ function UsersPageInner() {
       // backend's sort enum, which names createdAt-descending "recent".
       key: 'recent',
       header: 'Added',
-      sortable: true,
+      accessor: 'recent',
       render: (row) => (
         <span className="text-sm text-slate-500">
           {row.createdAt ? formatDate(row.createdAt) : '—'}
@@ -377,19 +389,29 @@ function UsersPageInner() {
         total={meta.total}
         onPageChange={setPage}
         sortKey={sortBy}
-        sortOrder={sortBy === 'recent' || sortBy === 'last_login' ? 'desc' : 'asc'}
-        onSortChange={(key) => {
+        sortOrder={sortBy === 'recent' ? 'desc' : sortOrder}
+        onSortChange={(key, order) => {
           setPage(1);
           setSortBy(key);
+          // `recent` always sorts newest-first in SQL; keep the arrow honest.
+          setSortOrder(key === 'recent' ? 'desc' : order);
         }}
         emptyState={
-          <EmptyState
-            icon={UsersIcon}
-            title="No users found"
-            description="No accounts match your current search or filter criteria."
-            actionLabel="Clear filters"
-            onAction={clearFilters}
-          />
+          error ? (
+            <ErrorState
+              title="Could not load users"
+              description={error.message}
+              onRetry={refresh}
+            />
+          ) : (
+            <EmptyState
+              icon={UsersIcon}
+              title="No users found"
+              description="No accounts match your current search or filter criteria."
+              actionLabel="Clear filters"
+              onAction={clearFilters}
+            />
+          )
         }
       />
 

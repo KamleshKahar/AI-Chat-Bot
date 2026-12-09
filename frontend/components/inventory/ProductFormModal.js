@@ -23,7 +23,14 @@ const EMPTY_FORM = {
   description: '',
 };
 
-export function ProductFormModal({ isOpen, onClose, onSubmit, initialData, categories = [] }) {
+export function ProductFormModal({
+  isOpen,
+  onClose,
+  onSubmit,
+  initialData,
+  categories = [],
+  isSubmitting = false,
+}) {
   const [form, setForm] = useState(EMPTY_FORM);
   const [errors, setErrors] = useState({});
 
@@ -86,7 +93,7 @@ export function ProductFormModal({ isOpen, onClose, onSubmit, initialData, categ
   };
 
   const handleSubmit = async () => {
-    if (!validate()) return;
+    if (!validate() || isSubmitting) return;
 
     const payload = {
       ...form,
@@ -131,6 +138,7 @@ export function ProductFormModal({ isOpen, onClose, onSubmit, initialData, categ
           : 'Add an item to your inventory catalogue with pricing and stock details.'
       }
       submitLabel={isEditing ? 'Update Product' : 'Add Product'}
+      isSubmitting={isSubmitting}
       size="lg"
     >
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

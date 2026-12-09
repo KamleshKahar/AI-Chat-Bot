@@ -24,7 +24,7 @@ import { Card, StatCard } from '@/components/ui/Card';
 import { FilterChip } from '@/components/ui/SearchInput';
 import { LineChart, BarChart, DonutChart, ProgressBar } from '@/components/reports/Charts';
 import { StatusBadge } from '@/components/ui/Badge';
-import { EmptyState } from '@/components/ui/StateFeedback';
+import { EmptyState, ErrorState } from '@/components/ui/StateFeedback';
 import { RequirePermission } from '@/components/auth/RequirePermission';
 
 const PER_PAGE = 10;
@@ -391,7 +391,13 @@ function ReportsPageInner() {
               )
             }
           >
-            {register.rows.length === 0 ? (
+            {register.error ? (
+              <ErrorState
+                title="Could not load the sales register"
+                description={register.error.message}
+                onRetry={register.refresh}
+              />
+            ) : register.rows.length === 0 ? (
               <EmptyState
                 icon={BarChart3}
                 title="No sales in this period"
@@ -655,6 +661,10 @@ function ReportsPageInner() {
               ) : (
                 <BarChart
                   data={customerRows
+                    // Same predicate as the empty check above: without it the
+                    // chart could lead with zero-value rows and bury customers
+                    // that actually bought in the period.
+                    .filter((c) => Number(c.lifetimeValue) > 0)
                     .slice(0, 8)
                     .map((c) => ({ label: c.name.split(' ')[0], value: c.lifetimeValue }))}
                   color="#8b5cf6"
