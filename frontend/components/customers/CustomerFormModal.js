@@ -23,6 +23,7 @@ const EMPTY_FORM = {
 export function CustomerFormModal({ isOpen, onClose, onSubmit, initialData }) {
   const [form, setForm] = useState(EMPTY_FORM);
   const [errors, setErrors] = useState({});
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
@@ -72,18 +73,36 @@ export function CustomerFormModal({ isOpen, onClose, onSubmit, initialData }) {
   };
 
   const handleSubmit = async () => {
-    if (!validate()) return;
+    if (!validate() || submitting) return;
+    setSubmitting(true);
+    try {
+      const payload = {
+        ...form,
+        name: form.name.trim(),
+        company: form.company.trim(),
+        email: form.email.trim(),
+        phone: form.phone.trim(),
+        pincode: form.pincode.trim(),
+        gstin: form.gstin.trim(),
+        outstandingBalance: Number(form.outstandingBalance || 0),
+      };
 
-    await onSubmit({
-      ...form,
-      name: form.name.trim(),
-      company: form.company.trim(),
-      email: form.email.trim(),
-      phone: form.phone.trim(),
-      pincode: form.pincode.trim(),
-      gstin: form.gstin.trim(),
-      outstandingBalance: Number(form.outstandingBalance || 0),
-    });
+      /*
+       * Never send `outstandingBalance` back on an edit.
+       *
+       * On create it is the *opening balance*, which the API stores in
+       * `opening_balance`. On edit the form is prefilled with the customer's
+       * live due — `opening_balance + unpaid invoices` — so echoing it back
+       * would write the invoice dues on top of themselves and permanently
+       * double the balance. `updateCustomerSchema` is `.partial()`, so
+       * omitting the key simply leaves `opening_balance` alone.
+       */
+      if (isEditing) delete payload.outstandingBalance;
+
+      await onSubmit(payload);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -98,6 +117,7 @@ export function CustomerFormModal({ isOpen, onClose, onSubmit, initialData }) {
           : 'Create a new customer profile with GST and billing information.'
       }
       submitLabel={isEditing ? 'Update Customer' : 'Add Customer'}
+      isSubmitting={submitting}
       size="lg"
     >
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -193,8 +213,14 @@ export function CustomerFormModal({ isOpen, onClose, onSubmit, initialData }) {
           type="number"
           min="0"
           value={form.outstandingBalance}
+          disabled={isEditing}
           onChange={(e) => handleChange('outstandingBalance', e.target.value)}
           placeholder="0"
+          helperText={
+            isEditing
+              ? 'Opening balance is fixed at creation; live dues are computed from invoices.'
+              : undefined
+          }
         />
       </div>
     </FormModal>

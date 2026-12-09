@@ -21,12 +21,22 @@ import { PageHeader } from '@/components/ui/PageHeader';
 import { Card, StatCard } from '@/components/ui/Card';
 import { DataTable } from '@/components/ui/DataTable';
 import { SearchInput, FilterChip } from '@/components/ui/SearchInput';
-import { EmptyState } from '@/components/ui/StateFeedback';
+import { EmptyState, ErrorState } from '@/components/ui/StateFeedback';
 import { StatusBadge } from '@/components/ui/Badge';
 import { CreateSaleForm } from '@/components/sales/CreateSaleForm';
 import { SaleDetailModal } from '@/components/sales/SaleDetailModal';
 
 const PER_PAGE = 10;
+
+/**
+ * Column accessor → the `sort` value `saleListQuerySchema` accepts
+ * (`date | amount | customer`). Only these four columns are sortable; the rest
+ * render as plain headers.
+ */
+const SALES_SORT = {
+  invoiceNumber: 'date',
+  grandTotal: 'amount',
+};
 
 const PAYMENT_STATUSES = ['all', 'Paid', 'Partial', 'Pending', 'Overdue'];
 
@@ -57,7 +67,15 @@ function SalesPageInner() {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [methodFilter, setMethodFilter] = useState('all');
-  const [sortBy, setSortBy] = useState('date');
+  /*
+   * `sortKey` is the *column accessor* DataTable compares against to draw the
+   * ▲/▼ indicator; the API only understands its own sort enum, so it is mapped
+   * through SALES_SORT before it reaches the query. Columns absent from the map
+   * are marked `sortable: false` and never send a key upstream — sending one the
+   * enum does not know about is a 422 that used to render as an empty table.
+   */
+  const [sortKey, setSortKey] = useState('invoiceNumber');
+  const [sortOrder, setSortOrder] = useState('desc');
   const [page, setPage] = useState(1);
 
   const debouncedSearch = useDebouncedValue(search, 300);
@@ -67,15 +85,22 @@ function SalesPageInner() {
       search: debouncedSearch.trim() || undefined,
       paymentStatus: statusFilter === 'all' ? undefined : statusFilter,
       paymentMethod: methodFilter === 'all' ? undefined : methodFilter,
-      sort: sortBy,
-      order: 'desc',
+      sort: SALES_SORT[sortKey] ?? 'date',
+      order: sortOrder,
       page,
       limit: PER_PAGE,
     }),
-    [debouncedSearch, statusFilter, methodFilter, sortBy, page]
+    [debouncedSearch, statusFilter, methodFilter, sortKey, sortOrder, page]
   );
 
-  const { rows: sales, meta, counts, isLoading } = useServerList({
+  const {
+    rows: sales,
+    meta,
+    counts,
+    isLoading,
+    error,
+    refresh,
+  } = useServerList({
     path: '/sales',
     query,
     refreshKey: revision,
@@ -238,6 +263,8 @@ function SalesPageInner() {
       key: 'paymentStatus',
       header: 'Payment',
       accessor: 'paymentStatus',
+      // The API's sale sort enum has no payment-status ordering.
+      sortable: false,
       render: (row) => <StatusBadge status={row.paymentStatus} />,
     },
     {
@@ -433,30 +460,39 @@ function SalesPageInner() {
         perPage={PER_PAGE}
         total={meta.total}
         onPageChange={setPage}
-        sortKey={sortBy}
-        sortOrder="desc"
-        onSortChange={(key) => {
+        sortKey={sortKey}
+        sortOrder={sortOrder}
+        onSortChange={(key, order) => {
           setPage(1);
-          setSortBy(key);
+          setSortKey(key);
+          setSortOrder(order);
         }}
         emptyState={
-          <EmptyState
-            icon={ShoppingCart}
-            title="No sales found"
-            description={
-              search || statusFilter !== 'all' || methodFilter !== 'all'
-                ? 'No sales match your current search or filter criteria.'
-                : 'Create your first sale to see it listed here.'
-            }
-            actionLabel={search ? 'Clear filters' : 'Create Sale'}
-            onAction={() => {
-              if (search) {
-                clearFilters();
-              } else {
-                setCreating(true);
+          error ? (
+            <ErrorState
+              title="Could not load sales"
+              description={error.message}
+              onRetry={refresh}
+            />
+          ) : (
+            <EmptyState
+              icon={ShoppingCart}
+              title="No sales found"
+              description={
+                search || statusFilter !== 'all' || methodFilter !== 'all'
+                  ? 'No sales match your current search or filter criteria.'
+                  : 'Create your first sale to see it listed here.'
               }
-            }}
-          />
+              actionLabel={search ? 'Clear filters' : 'Create Sale'}
+              onAction={() => {
+                if (search) {
+                  clearFilters();
+                } else {
+                  setCreating(true);
+                }
+              }}
+            />
+          )
         }
       />
 
@@ -467,7 +503,10 @@ function SalesPageInner() {
         up now, and no separate fetch to make.
       */}
       <SaleDetailModal
-        sale={saleDetail}
+        // Cleared with `viewingId`: the resource hook keeps the last sale after
+        // the fetch is disabled, so passing `saleDetail` directly left the modal
+        // mounted (and unclosable) after onClose.
+        sale={viewingId ? saleDetail : null}
         onClose={() => setViewingId(null)}
         onViewInvoice={() => {
           if (saleDetail?.invoiceNumber) router.push(`/invoices/${saleDetail.invoiceNumber}`);

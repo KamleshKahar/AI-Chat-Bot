@@ -4,6 +4,18 @@ import React, { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
+/**
+ * Reference-counted body scroll lock.
+ *
+ * Modals render through a portal, so stacked modals (e.g. a confirm dialog
+ * opened from a form) are two independent `Modal` instances. Each one used to
+ * write `document.body.style.overflow` directly: the first modal locked it, the
+ * second locked it again, and whichever closed *first* set `overflow: 'unset'`
+ * — leaving the page scrolling behind the modal that was still open. Counting
+ * holders means the lock is only released when the last one closes.
+ */
+let scrollLocks = 0;
+
 export function Modal({ isOpen, onClose, title, description, children, size = 'md', maxWidth }) {
   useEffect(() => {
     const handleKeyDown = (e) => {
@@ -12,13 +24,18 @@ export function Modal({ isOpen, onClose, title, description, children, size = 'm
       }
     };
     if (isOpen) {
+      scrollLocks += 1;
       document.body.style.overflow = 'hidden';
       window.addEventListener('keydown', handleKeyDown);
-    } else {
-      document.body.style.overflow = 'unset';
+      return () => {
+        scrollLocks = Math.max(0, scrollLocks - 1);
+        if (scrollLocks === 0) {
+          document.body.style.overflow = 'unset';
+        }
+        window.removeEventListener('keydown', handleKeyDown);
+      };
     }
     return () => {
-      document.body.style.overflow = 'unset';
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [isOpen, onClose]);

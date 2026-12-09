@@ -21,7 +21,7 @@ import { PageHeader } from '@/components/ui/PageHeader';
 import { Card, StatCard } from '@/components/ui/Card';
 import { DataTable } from '@/components/ui/DataTable';
 import { SearchInput, FilterChip } from '@/components/ui/SearchInput';
-import { EmptyState } from '@/components/ui/StateFeedback';
+import { EmptyState, ErrorState } from '@/components/ui/StateFeedback';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { StatusBadge } from '@/components/ui/Badge';
 import { ProductFormModal } from '@/components/inventory/ProductFormModal';
@@ -29,6 +29,19 @@ import { ProductDetailModal } from '@/components/inventory/ProductDetailModal';
 import { StockAdjustmentModal } from '@/components/inventory/StockAdjustmentModal';
 
 const PER_PAGE = 10;
+
+/**
+ * Column accessor → the `sort` value `productListQuerySchema` accepts
+ * (`name | stock_asc | stock_desc | value | price | newest`).
+ *
+ * `category`, `mrp` and `status` are deliberately absent: the endpoint has no
+ * ordering for them, so those headers render unsorted instead of emitting a
+ * key that fails validation with a 422.
+ */
+const PRODUCT_SORT = {
+  name: 'name',
+  sellingPrice: 'price',
+};
 
 /**
  * Next 16 requires any route that calls `useSearchParams()` to be wrapped in a
@@ -56,26 +69,47 @@ function InventoryPageInner() {
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [stockFilter, setStockFilter] = useState('all');
-  const [sortBy, setSortBy] = useState('name');
+  /*
+   * `sortKey` is the column accessor DataTable draws its ▲/▼ from;
+   * PRODUCT_SORT translates it into the enum the products endpoint accepts.
+   * Stock is special: the direction is baked into the key (`stock_asc` /
+   * `stock_desc`) rather than carried by `order`, so it is resolved at query
+   * time below.
+   */
+  const [sortKey, setSortKey] = useState('name');
+  const [sortOrder, setSortOrder] = useState('asc');
   const [page, setPage] = useState(1);
   const [submitting, setSubmitting] = useState(false);
 
   // Debounce so a fast typist issues one request, not one per keystroke.
   const debouncedSearch = useDebouncedValue(search, 300);
 
+  const backendSort = useMemo(() => {
+    if (sortKey === 'stockQuantity') return sortOrder === 'desc' ? 'stock_desc' : 'stock_asc';
+    return PRODUCT_SORT[sortKey] ?? 'name';
+  }, [sortKey, sortOrder]);
+
   const query = useMemo(
     () => ({
       search: debouncedSearch.trim() || undefined,
       category: categoryFilter === 'all' ? undefined : categoryFilter,
       status: stockFilter === 'all' ? undefined : stockFilter,
-      sort: sortBy,
+      sort: backendSort,
+      order: sortOrder,
       page,
       limit: PER_PAGE,
     }),
-    [debouncedSearch, categoryFilter, stockFilter, sortBy, page]
+    [debouncedSearch, categoryFilter, stockFilter, backendSort, sortOrder, page]
   );
 
-  const { rows: products, meta, counts, isLoading } = useServerList({
+  const {
+    rows: products,
+    meta,
+    counts,
+    isLoading,
+    error,
+    refresh,
+  } = useServerList({
     path: '/products',
     query,
     refreshKey: revision,
@@ -215,12 +249,14 @@ function InventoryPageInner() {
       key: 'category',
       header: 'Category',
       accessor: 'category',
+      sortable: false,
       render: (row) => <span className="text-sm text-slate-600">{row.category}</span>,
     },
     {
       key: 'mrp',
       header: 'MRP',
       accessor: 'mrp',
+      sortable: false,
       render: (row) => <span className="text-sm text-slate-500">{formatCurrency(row.mrp)}</span>,
     },
     {
@@ -438,17 +474,31 @@ function InventoryPageInner() {
         perPage={PER_PAGE}
         total={meta.total}
         onPageChange={setPage}
-        sortKey={sortBy === 'name' ? 'name' : sortBy}
-        sortOrder="asc"
-        onSortChange={(key) => setSortBy(key)}
+        sortKey={sortKey}
+        sortOrder={sortOrder}
+        onSortChange={(key, order) => {
+          // Sorting re-queries the server, so the current page number is no
+          // longer meaningful — drop back to page 1 like every other control.
+          setPage(1);
+          setSortKey(key);
+          setSortOrder(order);
+        }}
         emptyState={
-          <EmptyState
-            icon={Package}
-            title="No products found"
-            description="No products match your current search or filter criteria."
-            actionLabel="Clear filters"
-            onAction={clearFilters}
-          />
+          error ? (
+            <ErrorState
+              title="Could not load products"
+              description={error.message}
+              onRetry={refresh}
+            />
+          ) : (
+            <EmptyState
+              icon={Package}
+              title="No products found"
+              description="No products match your current search or filter criteria."
+              actionLabel="Clear filters"
+              onAction={clearFilters}
+            />
+          )
         }
       />
 
@@ -462,9 +512,13 @@ function InventoryPageInner() {
         onSubmit={handleSave}
         initialData={editingProduct}
         categories={categories}
+        isSubmitting={submitting}
       />
 
-      {productDetail?.product && (
+      {/* `viewingId` must gate too — see the note in customers/page.js: the
+          resource hook keeps its last payload after the fetch is disabled, so
+          `productDetail` alone never goes falsy and the modal never closed. */}
+      {viewingId && productDetail?.product && (
         <ProductDetailModal
           product={productDetail.product}
           performance={productDetail.performance}
@@ -485,7 +539,10 @@ function InventoryPageInner() {
       )}
 
       <StockAdjustmentModal
-        isOpen={!!adjustingProduct}
+        // Gated on `adjustingId` as well: the resource hook keeps the last
+        // product after the fetch is disabled, so `!!adjustingProduct` alone
+        // stayed true and the modal could not be closed.
+        isOpen={Boolean(adjustingId) && !!adjustingProduct}
         onClose={() => setAdjustingId(null)}
         product={adjustingProduct?.product ?? null}
         onAdjust={adjustStock}
